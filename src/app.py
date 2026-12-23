@@ -5,11 +5,25 @@ A super simple FastAPI application that allows students to view and sign up
 for extracurricular activities at Mergington High School.
 """
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import RedirectResponse
+from pydantic import BaseModel, Field
 import os
+import time
 from pathlib import Path
+
+from src.auth import (
+    AuthenticationConfigurationError,
+    DUMMY_PASSWORD_HASH,
+    SESSION_COOKIE_NAME,
+    SESSION_LIFETIME_SECONDS,
+    User,
+    can_manage_registration,
+    create_session,
+    load_users,
+    verify_password,
+)
 
 app = FastAPI(title="Mergington High School API",
               description="API for viewing and signing up for extracurricular activities")
@@ -77,6 +91,34 @@ activities = {
     }
 }
 
+sessions: dict[str, tuple[User, float]] = {}
+
+
+class LoginRequest(BaseModel):
+    username: str = Field(min_length=1, max_length=254)
+    password: str = Field(min_length=1, max_length=1024)
+
+
+def get_current_user(request: Request) -> User:
+    token = request.cookies.get(SESSION_COOKIE_NAME)
+    session = sessions.get(token) if token else None
+    if session is None:
+        raise HTTPException(status_code=401, detail="Authentication required")
+
+    user, expires_at = session
+    if expires_at <= time.time():
+        sessions.pop(token, None)
+        raise HTTPException(status_code=401, detail="Authentication required")
+    return user
+
+
+def require_registration_access(user: User, email: str) -> None:
+    if not can_manage_registration(user, email):
+        raise HTTPException(
+            status_code=403,
+            detail="You are not allowed to manage this student's registration",
+        )
+
 
 @app.get("/")
 def root():
@@ -88,9 +130,59 @@ def get_activities():
     return activities
 
 
+@app.post("/auth/login")
+def login(credentials: LoginRequest, response: Response):
+    try:
+        users = load_users()
+    except AuthenticationConfigurationError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+
+    user = users.get(credentials.username)
+    if user is None or not verify_password(
+        credentials.password,
+        user.password_hash if user is not None else DUMMY_PASSWORD_HASH,
+    ):
+        raise HTTPException(status_code=401, detail="Invalid username or password")
+
+    token = create_session(user, sessions)
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=token,
+        max_age=SESSION_LIFETIME_SECONDS,
+        httponly=True,
+        secure=os.environ.get("SESSION_COOKIE_SECURE", "true").lower() != "false",
+        samesite="strict",
+        path="/",
+    )
+    return {"username": user.username, "role": user.role}
+
+
+@app.post("/auth/logout")
+def logout(request: Request, response: Response):
+    token = request.cookies.get(SESSION_COOKIE_NAME)
+    if token:
+        sessions.pop(token, None)
+    response.delete_cookie(
+        key=SESSION_COOKIE_NAME,
+        httponly=True,
+        secure=os.environ.get("SESSION_COOKIE_SECURE", "true").lower() != "false",
+        samesite="strict",
+        path="/",
+    )
+    return {"message": "Signed out"}
+
+
+@app.get("/auth/me")
+def current_user(user: User = Depends(get_current_user)):
+    return {"username": user.username, "role": user.role}
+
+
 @app.post("/activities/{activity_name}/signup")
-def signup_for_activity(activity_name: str, email: str):
+def signup_for_activity(
+    activity_name: str, email: str, user: User = Depends(get_current_user)
+):
     """Sign up a student for an activity"""
+    require_registration_access(user, email)
     # Validate activity exists
     if activity_name not in activities:
         raise HTTPException(status_code=404, detail="Activity not found")
@@ -111,8 +203,11 @@ def signup_for_activity(activity_name: str, email: str):
 
 
 @app.delete("/activities/{activity_name}/unregister")
-def unregister_from_activity(activity_name: str, email: str):
+def unregister_from_activity(
+    activity_name: str, email: str, user: User = Depends(get_current_user)
+):
     """Unregister a student from an activity"""
+    require_registration_access(user, email)
     # Validate activity exists
     if activity_name not in activities:
         raise HTTPException(status_code=404, detail="Activity not found")

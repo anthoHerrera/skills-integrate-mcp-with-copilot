@@ -111,9 +111,9 @@ section h3 {
 }
 
 .delete-btn {
-  background: none;
-  border: none;
-  color: #c62828;
+  background-color: #c62828;
+  border: 0;
+  color: white;
   cursor: pointer;
   font-size: 14px;
   padding: 2px 5px;
@@ -122,7 +122,7 @@ section h3 {
 }
 
 .delete-btn:hover {
-  background-color: #ffebee;
+  background-color: #8e0000;
 }
 
 .participants-section p {
@@ -147,6 +147,18 @@ section h3 {
   border: 1px solid #ddd;
   border-radius: 4px;
   font-size: 16px;
+}
+
+.form-group input[readonly] {
+  background-color: #f2f2f2;
+}
+
+#account-status {
+  margin-bottom: 12px;
+}
+
+#logout-button {
+  background-color: #555;
 }
 
 button {
